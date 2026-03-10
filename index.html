@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
     <title>Anatomia AR</title>
-    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.11.0"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.11.0/dist/tf.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.0"></script>
     <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
     <style>
@@ -16,10 +16,12 @@
         #c3d{pointer-events:none}
 
         #loading{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;
-                 justify-content:center;background:#000;color:#fff;z-index:100;font-size:15px}
+                 justify-content:center;background:#000;color:#fff;z-index:100;font-size:15px;
+                 text-align:center;padding:20px}
         .spin{width:44px;height:44px;border:3px solid rgba(255,255,255,.2);border-top-color:#4af;
               border-radius:50%;animation:sp .7s linear infinite;margin-bottom:16px}
         @keyframes sp{to{transform:rotate(360deg)}}
+        #loadMsg{margin-top:8px;color:#888;font-size:12px}
 
         #ui{position:fixed;top:env(safe-area-inset-top,8px);left:8px;right:8px;
             padding-top:8px;z-index:10;display:flex;flex-direction:column;gap:6px}
@@ -43,14 +45,17 @@
 </head>
 <body>
 
-<div id="loading"><div class="spin"></div>Carregando IA...<br>
-<small style="color:#888;margin-top:6px">~15 s na primeira vez</small></div>
+<div id="loading">
+    <div class="spin"></div>
+    <span id="loadStep">Iniciando...</span>
+    <div id="loadMsg">Aguarde</div>
+</div>
 
 <video id="vid" playsinline autoplay muted></video>
 <canvas id="c2d"></canvas>
 <canvas id="c3d"></canvas>
 
-<div id="ui">
+<div id="ui" style="display:none">
   <div class="row">
     <button class="b on" onclick="setMode('2d',this)">2D</button>
     <button class="b"    onclick="setMode('3d',this)">3D</button>
@@ -70,475 +75,551 @@
 <script>
 /* ===========================================================
    DADOS ANATÔMICOS
-   xR = fração da largura bi-ombro (+paciente esq / -paciente dir)
-   yR = 0 ombros → 1 quadris
-   wR, hR = tamanho relativo à largura bi-ombro / altura torso
    =========================================================== */
-const ORGANS={
+var ORGANS={
  rightLung :{n:'Pulmão D',  xR:-.22,yR:.22,wR:.28,hR:.45,c:'#FF9999',o:.35,
   i:'3 lobos. Fissuras oblíqua e horizontal. Base sobre o diafragma direito.'},
  leftLung  :{n:'Pulmão E',  xR:.22, yR:.24,wR:.24,hR:.42,c:'#FF8888',o:.35,
   i:'2 lobos. Incisura cardíaca no lobo superior acomoda o coração.'},
  heart     :{n:'Coração',   xR:.08, yR:.32,wR:.18,hR:.20,c:'#FF2255',o:.55,
-  i:'2/3 à esquerda do esterno. Ápice no 5° EIC linha hemiclavicular E. ~300 g.'},
+  i:'2/3 à esquerda do esterno. Ápice no 5o EIC linha hemiclavicular E. ~300g.'},
  liver     :{n:'Fígado',    xR:-.18,yR:.52,wR:.32,hR:.18,c:'#993322',o:.45,
-  i:'Maior glândula. Hipocôndrio D + epigástrio. Borda sup no 5° EIC D.'},
+  i:'Maior glândula. Hipocôndrio D + epigástrio. Borda sup no 5o EIC D.'},
  stomach   :{n:'Estômago',  xR:.10, yR:.55,wR:.16,hR:.15,c:'#DDAA44',o:.40,
   i:'Epigástrio e hipocôndrio E. Fundo, corpo, antro e piloro.'},
  spleen    :{n:'Baço',      xR:.32, yR:.48,wR:.10,hR:.12,c:'#884488',o:.40,
-  i:'Hipocôndrio E posterior. 9ª–11ª costelas. Normalmente não palpável.'},
+  i:'Hipocôndrio E posterior. 9a-11a costelas. Normalmente não palpável.'},
  rightKid  :{n:'Rim D',     xR:-.18,yR:.62,wR:.08,hR:.14,c:'#CC5544',o:.45,
-  i:'Retroperitoneal. T12–L3. Mais baixo que o E pelo fígado.'},
+  i:'Retroperitoneal. T12-L3. Mais baixo que o E pelo fígado.'},
  leftKid   :{n:'Rim E',     xR:.18, yR:.60,wR:.08,hR:.14,c:'#CC5544',o:.45,
-  i:'Retroperitoneal. T11–L2.'},
+  i:'Retroperitoneal. T11-L2.'},
  bladder   :{n:'Bexiga',    xR:0,   yR:.92,wR:.10,hR:.10,c:'#6699CC',o:.35,
-  i:'Hipogástrio. Palpável/percutível quando distendida acima da sínfise púbica.'}
+  i:'Hipogástrio. Palpável quando distendida acima da sínfise púbica.'}
 };
 
-const SKEL={
+var SKEL={
  sternum  :{n:'Esterno',     xR:0,  yR:.15,wR:.08,hR:.35,c:'#EEDDCC',o:.5,
-  i:'Manúbrio + corpo + xifoide. Ângulo de Louis (junção) marca o 2° EIC.'},
+  i:'Manúbrio + corpo + xifoide. Ângulo de Louis marca o 2o EIC.'},
  ribcage  :{n:'Grade Costal',xR:0,  yR:.25,wR:.55,hR:.40,c:'#DDCCBB',o:.20,
   i:'12 pares: 7 verdadeiras, 3 falsas, 2 flutuantes.'},
  clavL    :{n:'Clavícula E', xR:.05,yR:.02,wR:.40,hR:.02,c:'#EEDDCC',o:.55,t:'line',
-  x2R:.45,y2R:-.02,i:'Do manúbrio ao acrômio. Fratura mais comum em ossos longos.'},
+  x2R:.45,y2R:-.02,i:'Do manúbrio ao acrômio.'},
  clavR    :{n:'Clavícula D', xR:-.05,yR:.02,wR:.40,hR:.02,c:'#EEDDCC',o:.55,t:'line',
   x2R:-.45,y2R:-.02,i:'Palpável em toda extensão.'},
  spine    :{n:'Coluna',      xR:0,  yR:-.05,wR:0,hR:0,c:'#FFEECC',o:.45,t:'line',
-  x2R:0,y2R:1.0,i:'7C+12T+5L+sacro+cóccix. Processos espinhosos palpáveis.'},
+  x2R:0,y2R:1.0,i:'7C+12T+5L+sacro+cóccix.'},
  pelvis   :{n:'Pelve',       xR:0,  yR:.88,wR:.50,hR:.18,c:'#DDCCBB',o:.25,
   i:'Cristas ilíacas: nível de L4. Referência para punção lombar.'}
 };
 
-const CARDIO={
+var CARDIO={
  heart    :{n:'Coração',    xR:.08, yR:.32,wR:.18,hR:.20,c:'#FF2244',o:.55,
-  i:'Bomba muscular. AD, AE, VD, VE. Débito ~5 L/min.'},
+  i:'Bomba muscular. AD, AE, VD, VE. Débito ~5L/min.'},
  aorta    :{n:'Aorta',      xR:.03, yR:.22,wR:0,hR:0,c:'#FF3333',o:.55,t:'line',
-  x2R:.01,y2R:.85,i:'Ascendente → arco → descendente → abdominal. Bifurca em ilíacas (L4).'},
+  x2R:.01,y2R:.85,i:'Ascendente, arco, descendente. Bifurca em ilíacas L4.'},
  carotR   :{n:'Carótida D', xR:-.06,yR:.05,wR:0,hR:0,c:'#FF4444',o:.50,t:'line',
-  x2R:-.05,y2R:-.35,i:'Pulso palpável anterior ao ECM. Não palpar bilateralmente!'},
+  x2R:-.05,y2R:-.35,i:'Pulso palpável anterior ao ECM.'},
  carotL   :{n:'Carótida E', xR:.06, yR:.05,wR:0,hR:0,c:'#FF4444',o:.50,t:'line',
   x2R:.05,y2R:-.35,i:'Pulso carotídeo esquerdo.'},
  ivc      :{n:'Veia Cava I',xR:-.04,yR:.25,wR:0,hR:0,c:'#4444CC',o:.45,t:'line',
   x2R:-.03,y2R:.85,i:'Retorno venoso dos MMII e abdome para o AD.'}
 };
 
-const EXAM={
+var EXAM={
  aortic   :{n:'F. Aórtico',   xR:-.06,yR:.18,wR:.05,hR:.05,c:'#FF4444',o:.85,
-  i:'2° EIC borda esternal DIREITA. Estenose aórtica: sopro ejetivo crescendo-decrescendo.'},
+  i:'2o EIC borda esternal DIREITA. Estenose aórtica: sopro ejetivo.'},
  pulm     :{n:'F. Pulmonar',  xR:.06, yR:.18,wR:.05,hR:.05,c:'#FFAA00',o:.85,
-  i:'2° EIC borda esternal ESQUERDA.'},
+  i:'2o EIC borda esternal ESQUERDA.'},
  erb      :{n:'Ponto de Erb', xR:.05, yR:.26,wR:.05,hR:.05,c:'#AA44FF',o:.85,
-  i:'3° EIC E. Insuficiência aórtica: sopro diastólico aspirativo.'},
+  i:'3o EIC E. Insuficiência aórtica: sopro diastólico.'},
  tricusp  :{n:'F. Tricúspide',xR:.04, yR:.34,wR:.05,hR:.05,c:'#4488FF',o:.85,
-  i:'4° EIC borda esternal E inferior.'},
+  i:'4o EIC borda esternal E inferior.'},
  mitral   :{n:'F. Mitral',    xR:.18, yR:.42,wR:.05,hR:.05,c:'#44FF44',o:.85,
-  i:'5° EIC hemiclavicular E. Ictus cordis. IM: sopro holossistólico.'},
- livPalp  :{n:'Palp. Hepática',xR:-.18,yR:.55,wR:.06,hR:.04,c:'#FF8844',o:.85,
-  i:'Rebordo costal D. Mão no QID, subir pedindo inspiração profunda.'},
+  i:'5o EIC hemiclavicular E. Ictus cordis.'},
+ livPalp  :{n:'Palp. Hepatica',xR:-.18,yR:.55,wR:.06,hR:.04,c:'#FF8844',o:.85,
+  i:'Rebordo costal D. Mão no QID, subir pedindo inspiração.'},
  mcburney :{n:'McBurney',     xR:-.20,yR:.78,wR:.05,hR:.05,c:'#FF4444',o:.85,
-  i:'1/3 lateral da linha EIAS–umbigo. Dor = apendicite.'},
+  i:'1/3 lateral da linha EIAS-umbigo. Dor = apendicite.'},
  murphy   :{n:'Murphy',       xR:-.15,yR:.50,wR:.05,hR:.05,c:'#FFCC00',o:.85,
   i:'Rebordo costal D + hemiclavicular. Interrompe inspiração = colecistite.'}
 };
 
 /* ===========================================================
-   VARIÁVEIS GLOBAIS
+   VARIÁVEIS
    =========================================================== */
-const vid=document.getElementById('vid');
-const c2d=document.getElementById('c2d');
-const ctx=c2d.getContext('2d');
-const c3d=document.getElementById('c3d');
-let det=null, mode='2d', sys='organs', t=0, fps=0, fc=0, lt=0;
-let W=640, H=480, curM=null;
+var vid = document.getElementById('vid');
+var c2d = document.getElementById('c2d');
+var ctx = c2d.getContext('2d');
+var c3d = document.getElementById('c3d');
+var det = null;
+var mode = '2d';
+var sys = 'organs';
+var t = 0;
+var fpsCount = 0;
+var lastTime = 0;
+var W = 640;
+var H = 480;
+var curM = null;
 
-// Three.js
-let ren,scn,cam,meshes={};
-
-const SYSDEFS={organs:ORGANS,skel:SKEL,cardio:CARDIO,exam:EXAM};
+var ren, scn, cam, meshes = {};
+var SYSDEFS = {organs:ORGANS, skel:SKEL, cardio:CARDIO, exam:EXAM};
 
 /* ===========================================================
    COORDENADAS ANATÔMICAS
    =========================================================== */
 function metrics(kp){
-  const n=kp[0],ls=kp[5],rs=kp[6],lh=kp[11],rh=kp[12];
-  if(ls.score<.3||rs.score<.3||lh.score<.3||rh.score<.3) return null;
-  const mx=(ls.x+rs.x)/2, sy=(ls.y+rs.y)/2, hy=(lh.y+rh.y)/2;
-  const th=hy-sy, sw=Math.abs(ls.x-rs.x);
-  const tl=ls.x-mx; // direção do lado esquerdo do paciente na tela
-  return{mx,sy,hy,th,sw,tl,dir:Math.abs(tl)>5?Math.sign(tl):1,
-         ny:n.score>.3?n.y:sy-th*.3,nk:n.score>.3?sy-n.y:th*.3};
+    var n=kp[0], ls=kp[5], rs=kp[6], lh=kp[11], rh=kp[12];
+    if(ls.score<.3 || rs.score<.3 || lh.score<.3 || rh.score<.3) return null;
+    var mx = (ls.x+rs.x)/2;
+    var sy = (ls.y+rs.y)/2;
+    var hy = (lh.y+rh.y)/2;
+    var th = hy - sy;
+    var sw = Math.abs(ls.x - rs.x);
+    var tl = ls.x - mx;
+    var dir = Math.abs(tl)>5 ? Math.sign(tl) : 1;
+    return {mx:mx, sy:sy, hy:hy, th:th, sw:sw, tl:tl, dir:dir};
 }
 
-function aPos(d,m){
-  if(!m)return null;
-  const dx=m.dir;
-  if(d.t==='line')
-    return{t:'line',
-      x1:m.mx+d.xR*m.sw*dx, y1:m.sy+d.yR*m.th,
-      x2:m.mx+d.x2R*m.sw*dx,y2:m.sy+d.y2R*m.th};
-  return{t:'e',
-    x:m.mx+d.xR*m.sw*dx, y:m.sy+d.yR*m.th,
-    w:(d.wR||.08)*m.sw,   h:(d.hR||.08)*m.th};
-}
-
-/* ===========================================================
-   CÂMERA
-   =========================================================== */
-async function init(){
-  try{
-    // 1. FORÇAR BACKEND WEBGL (compatível com Safari)
-    document.getElementById('loading').innerHTML=
-      '<div class="spin"></div>Configurando backend...<br><small style="color:#888">Passo 1/3</small>';
-
-    await tf.setBackend('webgl');
-    await tf.ready();
-    console.log('Backend:', tf.getBackend());
-
-    // 2. CÂMERA
-    document.getElementById('loading').innerHTML=
-      '<div class="spin"></div>Abrindo câmera...<br><small style="color:#888">Passo 2/3</small>';
-
-    await initCam();
-
-    // 3. MODELO DE POSE
-    document.getElementById('loading').innerHTML=
-      '<div class="spin"></div>Carregando modelo IA...<br><small style="color:#888">Passo 3/3 (~10s)</small>';
-
-    await initPose();
-
-    // 4. THREE.JS
-    initThree();
-
-    // PRONTO
-    document.getElementById('loading').style.display='none';
-    requestAnimationFrame(loop);
-
-  }catch(e){
-    console.error(e);
-
-    // Se WebGL também falhar, tentar WASM
-    if(e.message && e.message.includes('webgl')){
-      try{
-        document.getElementById('loading').innerHTML=
-          '<div class="spin"></div>Tentando modo alternativo...<br><small style="color:#888">WASM fallback</small>';
-
-        await tf.setBackend('wasm');
-        await tf.ready();
-        await initCam();
-        await initPose();
-        initThree();
-        document.getElementById('loading').style.display='none';
-        requestAnimationFrame(loop);
-        return;
-      }catch(e2){
-        console.error('WASM also failed:',e2);
-      }
+function aPos(d, m){
+    if(!m) return null;
+    var dx = m.dir;
+    if(d.t === 'line'){
+        return {t:'line',
+            x1: m.mx + d.xR * m.sw * dx,
+            y1: m.sy + d.yR * m.th,
+            x2: m.mx + d.x2R * m.sw * dx,
+            y2: m.sy + d.y2R * m.th};
     }
-
-    document.getElementById('loading').innerHTML=
-      `<div style="color:#f44;text-align:center;padding:20px">
-       <h3>⚠️ Erro</h3>
-       <p style="font-size:13px;margin:10px 0">${e.message}</p>
-       <p style="font-size:12px;color:#888;margin-top:15px">
-       Tente:<br>
-       1. Feche TODAS as outras abas do Safari<br>
-       2. Reinicie o Safari<br>
-       3. iOS 15+ necessário<br>
-       4. Permita acesso à câmera<br><br>
-       Backend tentado: ${tf.getBackend()||'nenhum'}
-       </p></div>`;
-  }
-}
-window.addEventListener('load',init);
-
-/* ===========================================================
-   POSE DETECTION
-   =========================================================== */
-async function initPose(){
-  det=await poseDetection.createDetector(
-    poseDetection.SupportedModels.MoveNet,
-    {modelType:poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING});
+    return {t:'e',
+        x: m.mx + d.xR * m.sw * dx,
+        y: m.sy + d.yR * m.th,
+        w: (d.wR || .08) * m.sw,
+        h: (d.hR || .08) * m.th};
 }
 
-/* ===========================================================
-   THREE.JS
-   =========================================================== */
-function initThree(){
-  ren=new THREE.WebGLRenderer({canvas:c3d,alpha:true,antialias:true});
-  ren.setSize(W,H);
-  ren.setPixelRatio(1);
-  ren.setClearColor(0x000000,0);
-
-  scn=new THREE.Scene();
-  cam=new THREE.OrthographicCamera(0,W,0,-H,-1000,1000);
-  cam.position.z=500;
-
-  scn.add(new THREE.AmbientLight(0xffffff,.5));
-  const dl=new THREE.DirectionalLight(0xffffff,.8);
-  dl.position.set(200,-200,500); scn.add(dl);
-
-  buildMeshes();
-}
-
-function mkMesh(d,geo){
-  const mat=new THREE.MeshPhongMaterial({
-    color:new THREE.Color(d.c),transparent:true,opacity:d.o||.5,
-    side:THREE.DoubleSide,shininess:30,depthWrite:false});
-  const m=new THREE.Mesh(geo,mat);
-  m.visible=false; m.userData={n:d.n,i:d.i};
-  scn.add(m); return m;
-}
-
-function mkLine(d){
-  const mat=new THREE.LineBasicMaterial({
-    color:new THREE.Color(d.c),transparent:true,opacity:d.o||.5});
-  const g=new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(0,0,0),new THREE.Vector3(0,-1,0)]);
-  const l=new THREE.Line(g,mat);
-  l.visible=false; l.userData={n:d.n,i:d.i,line:true};
-  scn.add(l); return l;
-}
-
-function buildMeshes(){
-  const sph=new THREE.SphereGeometry(1,18,14);
-  [['o_',ORGANS],['s_',SKEL],['c_',CARDIO],['e_',EXAM]].forEach(([pf,defs])=>{
-    Object.entries(defs).forEach(([k,d])=>{
-      meshes[pf+k]= d.t==='line'? mkLine(d) : mkMesh(d,sph.clone());
-    });
-  });
-  // Coração especial (forma de coração 3D)
-  buildHeart();
-}
-
-function buildHeart(){
-  const s=1;
-  const sh=new THREE.Shape();
-  sh.moveTo(0,s*.4);
-  sh.bezierCurveTo(0,s*.55,-s*.1,s*.7,-s*.4,s*.7);
-  sh.bezierCurveTo(-s*.8,s*.7,-s*.8,s*.35,-s*.8,s*.35);
-  sh.bezierCurveTo(-s*.8,s*.05,-s*.45,-s*.3,0,-s*.6);
-  sh.bezierCurveTo(s*.45,-s*.3,s*.8,s*.05,s*.8,s*.35);
-  sh.bezierCurveTo(s*.8,s*.35,s*.8,s*.7,s*.4,s*.7);
-  sh.bezierCurveTo(s*.1,s*.7,0,s*.55,0,s*.4);
-  const g=new THREE.ExtrudeGeometry(sh,{
-    depth:.4,bevelEnabled:true,bevelThickness:.08,bevelSize:.08,bevelSegments:3});
-  const mat=new THREE.MeshPhongMaterial({
-    color:0xFF2244,transparent:true,opacity:.55,
-    side:THREE.DoubleSide,shininess:40,depthWrite:false});
-  const m=new THREE.Mesh(g,mat);
-  m.visible=false; m.userData={heart:true};
-  meshes._heart=m; scn.add(m);
-}
-
-/* ===========================================================
-   ATUALIZAR 3D
-   =========================================================== */
-function upd3D(m){
-  Object.values(meshes).forEach(x=>x.visible=false);
-  if(!m) return;
-
-  const pf={organs:'o_',skel:'s_',cardio:'c_',exam:'e_'}[sys];
-  const defs=SYSDEFS[sys];
-
-  Object.entries(defs).forEach(([k,d])=>{
-    const mesh=meshes[pf+k]; if(!mesh)return;
-    const p=aPos(d,m); if(!p){mesh.visible=false;return;}
-    mesh.visible=true;
-
-    if(p.t==='line'&&mesh.userData.line){
-      const pos=mesh.geometry.attributes.position;
-      pos.setXYZ(0,p.x1,-p.y1,0);
-      pos.setXYZ(1,p.x2,-p.y2,0);
-      pos.needsUpdate=true;
-    } else if(p.t==='e'){
-      mesh.position.set(p.x,-p.y,0);
-      mesh.scale.set(p.w/2,p.h/2,Math.min(p.w,p.h)/3);
-      // Leve rotação para mostrar profundidade
-      mesh.rotation.y=Math.sin(t*.5)*.25;
-    }
-  });
-
-  // Coração especial
-  const hm=meshes._heart;
-  if((sys==='organs'||sys==='cardio')&&m){
-    const hd=(sys==='cardio'?CARDIO:ORGANS).heart;
-    const p=aPos(hd,m);
-    if(p&&p.t==='e'){
-      const beat=1+Math.sin(t*8)*.04;
-      const sz=p.w*.8;
-      hm.position.set(p.x,-p.y,20);
-      hm.scale.set(sz*beat,sz*beat,sz*.4*beat);
-      hm.rotation.z=Math.PI;
-      hm.rotation.y=Math.sin(t*.6)*.2;
-      hm.visible=true;
-    }
-  }
+function hex(o){
+    var h = Math.round(o*255).toString(16);
+    return h.length<2 ? '0'+h : h;
 }
 
 /* ===========================================================
    DESENHO 2D
    =========================================================== */
 function draw2D(m){
-  if(!m)return;
-  const defs=SYSDEFS[sys];
-  Object.entries(defs).forEach(([k,d])=>{
-    const p=aPos(d,m);
-    if(!p)return;
-    if(p.t==='line') drawLine(p,d);
-    else drawEllipse(p,d);
-  });
+    if(!m) return;
+    var defs = SYSDEFS[sys];
+    var keys = Object.keys(defs);
+    for(var i=0; i<keys.length; i++){
+        var d = defs[keys[i]];
+        var p = aPos(d, m);
+        if(!p) continue;
+        if(p.t === 'line') drawLine(p, d);
+        else drawEllipse(p, d);
+    }
 }
 
-function drawEllipse(p,d){
-  const pulse=1+Math.sin(t*3)*.03;
-  // Preenchimento
-  ctx.beginPath();
-  ctx.ellipse(p.x,p.y,p.w/2*pulse,p.h/2*pulse,0,0,Math.PI*2);
-  ctx.fillStyle=d.c+hex(d.o*.6);
-  ctx.fill();
-  // Borda
-  ctx.strokeStyle=d.c;
-  ctx.lineWidth=2;
-  ctx.stroke();
-  // Label
-  const fs=Math.max(9,Math.min(13,p.w*.3));
-  ctx.font=`bold ${fs}px -apple-system,sans-serif`;
-  ctx.textAlign='center';ctx.textBaseline='middle';
-  ctx.strokeStyle='#000';ctx.lineWidth=3;
-  ctx.strokeText(d.n,p.x,p.y);
-  ctx.fillStyle='#fff';
-  ctx.fillText(d.n,p.x,p.y);
+function drawEllipse(p, d){
+    var pulse = 1 + Math.sin(t*3) * .03;
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y, p.w/2*pulse, p.h/2*pulse, 0, 0, Math.PI*2);
+    ctx.fillStyle = d.c + hex(d.o * .6);
+    ctx.fill();
+    ctx.strokeStyle = d.c;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    var fs = Math.max(9, Math.min(13, p.w * .3));
+    ctx.font = 'bold ' + fs + 'px -apple-system,sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 3;
+    ctx.strokeText(d.n, p.x, p.y);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(d.n, p.x, p.y);
 }
 
-function drawLine(p,d){
-  ctx.beginPath();
-  ctx.moveTo(p.x1,p.y1);ctx.lineTo(p.x2,p.y2);
-  ctx.strokeStyle=d.c;ctx.lineWidth=3;
-  ctx.globalAlpha=d.o||.5;ctx.stroke();ctx.globalAlpha=1;
-  const mx=(p.x1+p.x2)/2, my=(p.y1+p.y2)/2;
-  ctx.font='bold 10px -apple-system,sans-serif';
-  ctx.textAlign='center';
-  ctx.strokeStyle='#000';ctx.lineWidth=3;
-  ctx.strokeText(d.n,mx+12,my);
-  ctx.fillStyle='#fff';
-  ctx.fillText(d.n,mx+12,my);
+function drawLine(p, d){
+    ctx.beginPath();
+    ctx.moveTo(p.x1, p.y1);
+    ctx.lineTo(p.x2, p.y2);
+    ctx.strokeStyle = d.c;
+    ctx.lineWidth = 3;
+    ctx.globalAlpha = d.o || .5;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    var mx = (p.x1+p.x2)/2;
+    var my = (p.y1+p.y2)/2;
+    ctx.font = 'bold 10px -apple-system,sans-serif';
+    ctx.textAlign = 'center';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 3;
+    ctx.strokeText(d.n, mx+12, my);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(d.n, mx+12, my);
 }
 
 function drawPose(kp){
-  const conn=[[5,6],[5,7],[7,9],[6,8],[8,10],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]];
-  conn.forEach(([a,b])=>{
-    if(kp[a].score>.3&&kp[b].score>.3){
-      ctx.beginPath();ctx.moveTo(kp[a].x,kp[a].y);ctx.lineTo(kp[b].x,kp[b].y);
-      ctx.strokeStyle='rgba(255,255,255,.12)';ctx.lineWidth=1;ctx.stroke();}
-  });
-  kp.forEach(p=>{if(p.score>.3){
-    ctx.beginPath();ctx.arc(p.x,p.y,2,0,Math.PI*2);
-    ctx.fillStyle='rgba(255,255,255,.25)';ctx.fill();}
-  });
+    var conn = [[5,6],[5,7],[7,9],[6,8],[8,10],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]];
+    for(var i=0; i<conn.length; i++){
+        var a = conn[i][0], b = conn[i][1];
+        if(kp[a].score>.3 && kp[b].score>.3){
+            ctx.beginPath();
+            ctx.moveTo(kp[a].x, kp[a].y);
+            ctx.lineTo(kp[b].x, kp[b].y);
+            ctx.strokeStyle = 'rgba(255,255,255,.12)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+        }
+    }
+    for(var j=0; j<kp.length; j++){
+        if(kp[j].score>.3){
+            ctx.beginPath();
+            ctx.arc(kp[j].x, kp[j].y, 2, 0, Math.PI*2);
+            ctx.fillStyle = 'rgba(255,255,255,.25)';
+            ctx.fill();
+        }
+    }
 }
 
-function hex(o){const h=Math.round(o*255).toString(16);return h.length<2?'0'+h:h}
+/* ===========================================================
+   THREE.JS
+   =========================================================== */
+function initThree(){
+    ren = new THREE.WebGLRenderer({canvas:c3d, alpha:true, antialias:true});
+    ren.setSize(W, H);
+    ren.setPixelRatio(1);
+    ren.setClearColor(0x000000, 0);
+
+    scn = new THREE.Scene();
+    cam = new THREE.OrthographicCamera(0, W, 0, -H, -1000, 1000);
+    cam.position.z = 500;
+
+    scn.add(new THREE.AmbientLight(0xffffff, .5));
+    var dl = new THREE.DirectionalLight(0xffffff, .8);
+    dl.position.set(200, -200, 500);
+    scn.add(dl);
+
+    buildMeshes();
+}
+
+function mkMesh(d){
+    var geo = new THREE.SphereGeometry(1, 18, 14);
+    var mat = new THREE.MeshPhongMaterial({
+        color: new THREE.Color(d.c),
+        transparent: true,
+        opacity: d.o || .5,
+        side: THREE.DoubleSide,
+        shininess: 30,
+        depthWrite: false
+    });
+    var m = new THREE.Mesh(geo, mat);
+    m.visible = false;
+    m.userData = {n:d.n, i:d.i};
+    scn.add(m);
+    return m;
+}
+
+function mkLine3D(d){
+    var mat = new THREE.LineBasicMaterial({
+        color: new THREE.Color(d.c),
+        transparent: true,
+        opacity: d.o || .5
+    });
+    var g = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0,0,0),
+        new THREE.Vector3(0,-1,0)
+    ]);
+    var l = new THREE.Line(g, mat);
+    l.visible = false;
+    l.userData = {n:d.n, i:d.i, isLine:true};
+    scn.add(l);
+    return l;
+}
+
+function buildMeshes(){
+    var sets = [['o_',ORGANS],['s_',SKEL],['c_',CARDIO],['e_',EXAM]];
+    for(var s=0; s<sets.length; s++){
+        var pf = sets[s][0];
+        var defs = sets[s][1];
+        var keys = Object.keys(defs);
+        for(var i=0; i<keys.length; i++){
+            var d = defs[keys[i]];
+            meshes[pf+keys[i]] = d.t==='line' ? mkLine3D(d) : mkMesh(d);
+        }
+    }
+    buildHeart();
+}
+
+function buildHeart(){
+    var s = 1;
+    var sh = new THREE.Shape();
+    sh.moveTo(0, s*.4);
+    sh.bezierCurveTo(0,s*.55, -s*.1,s*.7, -s*.4,s*.7);
+    sh.bezierCurveTo(-s*.8,s*.7, -s*.8,s*.35, -s*.8,s*.35);
+    sh.bezierCurveTo(-s*.8,s*.05, -s*.45,-s*.3, 0,-s*.6);
+    sh.bezierCurveTo(s*.45,-s*.3, s*.8,s*.05, s*.8,s*.35);
+    sh.bezierCurveTo(s*.8,s*.35, s*.8,s*.7, s*.4,s*.7);
+    sh.bezierCurveTo(s*.1,s*.7, 0,s*.55, 0,s*.4);
+    var g = new THREE.ExtrudeGeometry(sh, {
+        depth:.4, bevelEnabled:true, bevelThickness:.08,
+        bevelSize:.08, bevelSegments:3
+    });
+    var mat = new THREE.MeshPhongMaterial({
+        color:0xFF2244, transparent:true, opacity:.55,
+        side:THREE.DoubleSide, shininess:40, depthWrite:false
+    });
+    var m = new THREE.Mesh(g, mat);
+    m.visible = false;
+    m.userData = {heart:true};
+    meshes._heart = m;
+    scn.add(m);
+}
+
+function upd3D(m){
+    var allKeys = Object.keys(meshes);
+    for(var i=0; i<allKeys.length; i++){
+        meshes[allKeys[i]].visible = false;
+    }
+    if(!m) return;
+
+    var pf = {organs:'o_', skel:'s_', cardio:'c_', exam:'e_'}[sys];
+    var defs = SYSDEFS[sys];
+    var keys = Object.keys(defs);
+
+    for(var i=0; i<keys.length; i++){
+        var d = defs[keys[i]];
+        var mesh = meshes[pf+keys[i]];
+        if(!mesh) continue;
+        var p = aPos(d, m);
+        if(!p){mesh.visible=false; continue;}
+        mesh.visible = true;
+
+        if(p.t==='line' && mesh.userData.isLine){
+            var pos = mesh.geometry.attributes.position;
+            pos.setXYZ(0, p.x1, -p.y1, 0);
+            pos.setXYZ(1, p.x2, -p.y2, 0);
+            pos.needsUpdate = true;
+        } else if(p.t==='e'){
+            mesh.position.set(p.x, -p.y, 0);
+            mesh.scale.set(p.w/2, p.h/2, Math.min(p.w,p.h)/3);
+            mesh.rotation.y = Math.sin(t*.5) * .25;
+        }
+    }
+
+    var hm = meshes._heart;
+    if((sys==='organs' || sys==='cardio') && m){
+        var hd = (sys==='cardio' ? CARDIO : ORGANS).heart;
+        var hp = aPos(hd, m);
+        if(hp && hp.t==='e'){
+            var beat = 1 + Math.sin(t*8) * .04;
+            var sz = hp.w * .8;
+            hm.position.set(hp.x, -hp.y, 20);
+            hm.scale.set(sz*beat, sz*beat, sz*.4*beat);
+            hm.rotation.z = Math.PI;
+            hm.rotation.y = Math.sin(t*.6) * .2;
+            hm.visible = true;
+        }
+    }
+}
 
 /* ===========================================================
-   TOQUE → MOSTRAR INFO DO ÓRGÃO
+   TOQUE PARA INFO
    =========================================================== */
-c2d.addEventListener('click',e=>{
-  if(!curM)return;
-  const r=c2d.getBoundingClientRect();
-  const sx=W/r.width, sy=H/r.height;
-  const tx=(e.clientX-r.left)*sx, ty=(e.clientY-r.top)*sy;
-  const defs=SYSDEFS[sys];
-  for(const[k,d]of Object.entries(defs)){
-    const p=aPos(d,curM);
-    if(!p||p.t==='line')continue;
-    if(Math.hypot(tx-p.x,ty-p.y)<Math.max(p.w,p.h)/2){
-      showInfo(d.n,d.i);return;
+c2d.addEventListener('click', function(e){
+    if(!curM) return;
+    var r = c2d.getBoundingClientRect();
+    var sx = W/r.width, sy2 = H/r.height;
+    var tx = (e.clientX-r.left)*sx;
+    var ty = (e.clientY-r.top)*sy2;
+    var defs = SYSDEFS[sys];
+    var keys = Object.keys(defs);
+    for(var i=0; i<keys.length; i++){
+        var d = defs[keys[i]];
+        var p = aPos(d, curM);
+        if(!p || p.t==='line') continue;
+        if(Math.hypot(tx-p.x, ty-p.y) < Math.max(p.w,p.h)/2){
+            showInfo(d.n, d.i);
+            return;
+        }
     }
-  }
 });
 
 /* ===========================================================
    LOOP PRINCIPAL
    =========================================================== */
-async function loop(ts){
-  t=ts/1000;
-  fc++;
-  if(ts-lt>1000){document.getElementById('fps').textContent=fc+'fps';fc=0;lt=ts}
+function loop(ts){
+    t = ts / 1000;
+    fpsCount++;
+    if(ts - lastTime > 1000){
+        document.getElementById('fps').textContent = fpsCount + ' fps';
+        fpsCount = 0;
+        lastTime = ts;
+    }
 
-  ctx.drawImage(vid,0,0,W,H);
+    ctx.drawImage(vid, 0, 0, W, H);
 
-  if(det&&vid.readyState>=2){
-    try{
-      const poses=await det.estimatePoses(vid);
-      if(poses.length>0){
-        const kp=poses[0].keypoints;
-        curM=metrics(kp);
-        drawPose(kp);
-        if(mode==='2d'||mode==='both') draw2D(curM);
-        if(mode==='3d'||mode==='both'){upd3D(curM);ren.render(scn,cam)}
-        else ren.clear();
-      }
-    }catch(e){}
-  }
-  requestAnimationFrame(loop);
+    if(det && vid.readyState >= 2){
+        det.estimatePoses(vid).then(function(poses){
+            if(poses.length > 0){
+                var kp = poses[0].keypoints;
+                curM = metrics(kp);
+                drawPose(kp);
+                if(mode==='2d' || mode==='both') draw2D(curM);
+                if(mode==='3d' || mode==='both'){
+                    upd3D(curM);
+                    ren.render(scn, cam);
+                } else {
+                    ren.clear();
+                }
+            }
+        }).catch(function(){});
+    }
+    requestAnimationFrame(loop);
 }
 
 /* ===========================================================
    UI
    =========================================================== */
-function setMode(m,btn){
-  mode=m;
-  btn.parentElement.querySelectorAll('.b').forEach(b=>b.classList.remove('on'));
-  btn.classList.add('on');
-  c3d.style.display=m==='2d'?'none':'block';
+function setMode(m, btn){
+    mode = m;
+    var btns = btn.parentElement.querySelectorAll('.b');
+    for(var i=0;i<btns.length;i++) btns[i].classList.remove('on');
+    btn.classList.add('on');
+    c3d.style.display = m==='2d' ? 'none' : 'block';
 }
 
-function setSys(s,btn){
-  sys=s;
-  document.getElementById('sysRow').querySelectorAll('.b').forEach(b=>b.classList.remove('on'));
-  btn.classList.add('on');
-  const info={
-    organs:'Órgãos internos projetados sobre o corpo. Toque em um órgão para ver detalhes.',
-    skel:'Referências ósseas de superfície: esterno, clavículas, costelas, coluna, pelve.',
-    cardio:'Coração, aorta, veia cava inferior e carótidas.',
-    exam:'Pontos do exame físico: focos de ausculta cardíaca, McBurney, Murphy e palpação hepática.'
-  };
-  showInfo({organs:'Órgãos',skel:'Esqueleto',cardio:'Cardiovascular',exam:'Exame Físico'}[s],info[s]);
+function setSys(s, btn){
+    sys = s;
+    var btns = document.getElementById('sysRow').querySelectorAll('.b');
+    for(var i=0;i<btns.length;i++) btns[i].classList.remove('on');
+    btn.classList.add('on');
+    var titles = {organs:'Órgãos', skel:'Esqueleto', cardio:'Cardiovascular', exam:'Exame Físico'};
+    var infos = {
+        organs:'Órgãos internos projetados sobre o corpo. Toque em um órgão para detalhes.',
+        skel:'Referências ósseas: esterno, clavículas, costelas, coluna, pelve.',
+        cardio:'Coração, aorta, veia cava inferior e carótidas.',
+        exam:'Pontos do exame físico: focos de ausculta, McBurney, Murphy, palpação hepática.'
+    };
+    showInfo(titles[s], infos[s]);
 }
 
-function showInfo(title,text){
-  document.getElementById('iT').textContent=title;
-  document.getElementById('iP').textContent=text;
-  const el=document.getElementById('info');
-  el.classList.add('show');
-  clearTimeout(el._tid);
-  el._tid=setTimeout(()=>el.classList.remove('show'),5000);
+function showInfo(title, text){
+    document.getElementById('iT').textContent = title;
+    document.getElementById('iP').textContent = text;
+    var el = document.getElementById('info');
+    el.classList.add('show');
+    clearTimeout(el._tid);
+    el._tid = setTimeout(function(){ el.classList.remove('show'); }, 5000);
 }
 
-document.getElementById('info').addEventListener('click',function(){
-  this.classList.remove('show');
+document.getElementById('info').addEventListener('click', function(){
+    this.classList.remove('show');
 });
 
 /* ===========================================================
-   INIT
+   INIT — COM BACKEND WEBGL FORÇADO
    =========================================================== */
 async function init(){
-  try{
-    await initCam();
-    await initPose();
-    initThree();
-    document.getElementById('loading').style.display='none';
-    requestAnimationFrame(loop);
-  }catch(e){
-    document.getElementById('loading').innerHTML=
-      `<div style="color:#f44;text-align:center;padding:20px">
-       <h3>⚠️ Erro</h3><p>${e.message}</p><br>
-       <small>1. Permita a câmera<br>2. Use HTTPS<br>3. Safari 15+</small></div>`;
-  }
+    var loadStep = document.getElementById('loadStep');
+    var loadMsg = document.getElementById('loadMsg');
+
+    try{
+        // PASSO 1: Backend
+        loadStep.textContent = 'Configurando IA...';
+        loadMsg.textContent = 'Passo 1/3';
+
+        await tf.setBackend('webgl');
+        await tf.ready();
+        console.log('Backend OK:', tf.getBackend());
+
+        // PASSO 2: Câmera
+        loadStep.textContent = 'Abrindo câmera...';
+        loadMsg.textContent = 'Passo 2/3 — permita o acesso';
+
+        var stream = await navigator.mediaDevices.getUserMedia({
+            video: {facingMode:'environment', width:{ideal:640}, height:{ideal:480}},
+            audio: false
+        });
+        vid.srcObject = stream;
+        await new Promise(function(resolve){
+            vid.onloadeddata = resolve;
+        });
+        W = vid.videoWidth;
+        H = vid.videoHeight;
+        c2d.width = W;
+        c2d.height = H;
+
+        // PASSO 3: Modelo
+        loadStep.textContent = 'Baixando modelo IA...';
+        loadMsg.textContent = 'Passo 3/3 — pode demorar ~15s';
+
+        det = await poseDetection.createDetector(
+            poseDetection.SupportedModels.MoveNet,
+            {modelType: poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING}
+        );
+
+        // PASSO 4: Three.js
+        initThree();
+
+        // PRONTO
+        document.getElementById('loading').style.display = 'none';
+        document.getElementById('ui').style.display = 'flex';
+        showInfo('Pronto!', 'Aponte a câmera para uma pessoa de corpo inteiro.');
+        requestAnimationFrame(loop);
+
+    } catch(e) {
+        console.error('Init error:', e);
+
+        // Tentar WASM como fallback
+        if(tf.getBackend() !== 'wasm'){
+            try{
+                loadStep.textContent = 'Tentando modo alternativo...';
+                loadMsg.textContent = 'WebGL falhou, tentando WASM';
+
+                await tf.setBackend('cpu');
+                await tf.ready();
+
+                var stream2 = await navigator.mediaDevices.getUserMedia({
+                    video:{facingMode:'environment',width:{ideal:640},height:{ideal:480}},
+                    audio:false
+                });
+                vid.srcObject = stream2;
+                await new Promise(function(r){ vid.onloadeddata=r; });
+                W=vid.videoWidth; H=vid.videoHeight;
+                c2d.width=W; c2d.height=H;
+
+                det = await poseDetection.createDetector(
+                    poseDetection.SupportedModels.MoveNet,
+                    {modelType:poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING}
+                );
+                initThree();
+                document.getElementById('loading').style.display='none';
+                document.getElementById('ui').style.display='flex';
+                requestAnimationFrame(loop);
+                return;
+            }catch(e2){
+                console.error('Fallback error:', e2);
+            }
+        }
+
+        document.getElementById('loading').innerHTML =
+            '<div style="color:#f44;text-align:center;padding:30px">' +
+            '<h3>Erro</h3>' +
+            '<p style="font-size:13px;margin:12px 0">' + e.message + '</p>' +
+            '<p style="font-size:12px;color:#888;margin-top:15px">' +
+            'Tente:<br>' +
+            '1. Feche TODAS as outras abas<br>' +
+            '2. Reinicie o Safari<br>' +
+            '3. Verifique iOS 15+<br>' +
+            '4. Permita a câmera<br><br>' +
+            'Backend: ' + (tf.getBackend() || 'nenhum') +
+            '</p></div>';
+    }
 }
-window.addEventListener('load',init);
+
+window.addEventListener('load', init);
 </script>
 </body>
 </html>
-
