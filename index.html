@@ -185,14 +185,72 @@ function aPos(d,m){
 /* ===========================================================
    CÂMERA
    =========================================================== */
-async function initCam(){
-  const s=await navigator.mediaDevices.getUserMedia({
-    video:{facingMode:'environment',width:{ideal:640},height:{ideal:480}},audio:false});
-  vid.srcObject=s;
-  await new Promise(r=>{vid.onloadeddata=r});
-  W=vid.videoWidth; H=vid.videoHeight;
-  c2d.width=W; c2d.height=H;
+async function init(){
+  try{
+    // 1. FORÇAR BACKEND WEBGL (compatível com Safari)
+    document.getElementById('loading').innerHTML=
+      '<div class="spin"></div>Configurando backend...<br><small style="color:#888">Passo 1/3</small>';
+
+    await tf.setBackend('webgl');
+    await tf.ready();
+    console.log('Backend:', tf.getBackend());
+
+    // 2. CÂMERA
+    document.getElementById('loading').innerHTML=
+      '<div class="spin"></div>Abrindo câmera...<br><small style="color:#888">Passo 2/3</small>';
+
+    await initCam();
+
+    // 3. MODELO DE POSE
+    document.getElementById('loading').innerHTML=
+      '<div class="spin"></div>Carregando modelo IA...<br><small style="color:#888">Passo 3/3 (~10s)</small>';
+
+    await initPose();
+
+    // 4. THREE.JS
+    initThree();
+
+    // PRONTO
+    document.getElementById('loading').style.display='none';
+    requestAnimationFrame(loop);
+
+  }catch(e){
+    console.error(e);
+
+    // Se WebGL também falhar, tentar WASM
+    if(e.message && e.message.includes('webgl')){
+      try{
+        document.getElementById('loading').innerHTML=
+          '<div class="spin"></div>Tentando modo alternativo...<br><small style="color:#888">WASM fallback</small>';
+
+        await tf.setBackend('wasm');
+        await tf.ready();
+        await initCam();
+        await initPose();
+        initThree();
+        document.getElementById('loading').style.display='none';
+        requestAnimationFrame(loop);
+        return;
+      }catch(e2){
+        console.error('WASM also failed:',e2);
+      }
+    }
+
+    document.getElementById('loading').innerHTML=
+      `<div style="color:#f44;text-align:center;padding:20px">
+       <h3>⚠️ Erro</h3>
+       <p style="font-size:13px;margin:10px 0">${e.message}</p>
+       <p style="font-size:12px;color:#888;margin-top:15px">
+       Tente:<br>
+       1. Feche TODAS as outras abas do Safari<br>
+       2. Reinicie o Safari<br>
+       3. iOS 15+ necessário<br>
+       4. Permita acesso à câmera<br><br>
+       Backend tentado: ${tf.getBackend()||'nenhum'}
+       </p></div>`;
+  }
 }
+window.addEventListener('load',init);
 
 /* ===========================================================
    POSE DETECTION
@@ -483,3 +541,4 @@ window.addEventListener('load',init);
 </script>
 </body>
 </html>
+
